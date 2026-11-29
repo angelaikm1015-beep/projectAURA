@@ -334,6 +334,26 @@ way. Tune it with `DEEP_PLAN_EFFORT` (default `high`), `DEEP_WRITE_EFFORT`
 (`medium`), `DEEP_CONCURRENCY` (`8` calls at once) and `DEEP_CALL_TIMEOUT`
 (`900` seconds).
 
+### Adding an instrument to a finished piece
+
+Under "Ask for a change", **Add an instrument** picks an instrument and a role:
+GPT decides, double the melody, countermelody, harmony or bass. You can add
+your own words too. `POST /api/scores/<id>/add-part`
+([backend/addpart.py](backend/addpart.py)) composes the new part against the
+music that is already there. Each passage of up to 32 bars is one call that
+sees the full score of those bars: every part at sounding pitch, in the compact
+notation the piece is stored in, with every bar's harmony. Passages run side by
+side. The line is then finished like any deep part: repaired, too-fast notes
+merged, on-beat notes put on the chord (two beats' leeway when it doubles the
+melody), softened if it is an orchestral keyboard, and given the rit. and the
+held final chord. It joins the score in its place with its own sheet,
+playback and MusicXML. A second part of an instrument the piece already has
+(a fourth violin) goes with the others, and the parts after it are renumbered
+without changing their music. The piece keeps its own instrument list
+(`score.instruments`), which later edits, MusicXML and undo all use. Only
+pieces stored in the compact form can take a new part: made in deep mode and
+not since rewritten as text.
+
 ### The main melody and the solos (deep mode)
 
 [backend/features.py](backend/features.py) makes both certain rather than

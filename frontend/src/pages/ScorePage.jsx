@@ -17,7 +17,9 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { AuthCard, BrandHeader, FormMessage } from "../components/chrome";
 import { ScoreView } from "../components/score-view";
 import { useAuth } from "../context/AuthContext";
-import { fetchOptions, fetchScore, reviseScore, undoRevision, updateScore } from "../lib/api";
+import {
+  addPart, fetchOptions, fetchScore, reviseScore, undoRevision, updateScore,
+} from "../lib/api";
 import { describeBrief } from "../lib/brief";
 import { OPTIONS } from "../lib/options-data";
 
@@ -79,6 +81,17 @@ export default function ScorePage() {
     }
   }
 
+  async function handleAddPart(choice) {
+    setRevising(true);
+    try {
+      const result = await addPart(id, choice);
+      setSaved((current) => ({ ...current, score: result.score, canUndo: true }));
+      setRevision({ summary: result.summary });
+    } finally {
+      setRevising(false);
+    }
+  }
+
   async function handleUndo() {
     setRevising(true);
     try {
@@ -127,6 +140,7 @@ export default function ScorePage() {
       ownerUid={saved.uid}
       saving={saving}
       onRevise={saved.mine ? handleRevise : undefined}
+      onAddPart={saved.mine ? handleAddPart : undefined}
       onUndo={handleUndo}
       canUndo={Boolean(saved.canUndo)}
       revising={revising}

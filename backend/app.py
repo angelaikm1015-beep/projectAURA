@@ -24,6 +24,7 @@ from google.api_core import exceptions as google_exceptions
 from werkzeug.exceptions import HTTPException
 
 import choices
+import addpart
 import composer
 import deep
 import library
@@ -369,7 +370,7 @@ def register_routes(app: Flask) -> None:
             return jsonify({"message": "MusicXML is available for deep-composed pieces "
                                        "that haven't been edited since. Download MIDI or "
                                        ".abc instead."}), 404
-        roster = composer.build_roster((saved.get("brief") or {}).get("instruments") or [])
+        roster = composer.build_roster(_brief_now(saved).get("instruments") or [])
         name = "".join(ch for ch in (stored.get("title") or "score")
                        if ch.isalnum() or ch in " -_").strip() or "score"
         return Response(musicxml.build(stored, roster),
@@ -411,9 +412,38 @@ def register_routes(app: Flask) -> None:
             return jsonify({"message": "You can only edit your own pieces."}), 403
 
         try:
-            revised = composer.revise(saved["score"], saved["brief"], data.get("request"))
+            revised = composer.revise(saved["score"], _brief_now(saved), data.get("request"))
         except composer.ComposerError as error:
             app.logger.warning("Revision failed: %s", error)
+            return jsonify({"message": str(error)}), error.status
+
+        library.replace_score(score_id, g.uid, revised)
+        return jsonify({
+            "score": revised,
+            "summary": revised.get("revisionSummary"),
+            "changedPartIds": revised.get("changedPartIds") or [],
+        })
+
+    @app.post("/api/scores/<score_id>/add-part")
+    @require_auth
+    def add_part(score_id):
+        """Add an instrument to a finished piece, composed against what is there.
+
+        ``{"instrument": "Flute", "role": "melody" | "countermelody" | "harmony" |
+        "bass" | "auto", "request": "optional words"}``. Like a revision, it can
+        be undone, and only the owner can do it.
+        """
+        data = request.get_json(silent=True) or {}
+        saved = library.get(score_id, g.uid)
+        if not saved.get("mine"):
+            return jsonify({"message": "You can only edit your own pieces."}), 403
+        try:
+            revised = addpart.add_part(saved["score"], saved["brief"],
+                                       str(data.get("instrument") or ""),
+                                       str(data.get("role") or "auto"),
+                                       str(data.get("request") or ""))
+        except composer.ComposerError as error:
+            app.logger.warning("Adding a part failed: %s", error)
             return jsonify({"message": str(error)}), error.status
 
         library.replace_score(score_id, g.uid, revised)
@@ -502,6 +532,15 @@ def _compose_in_background(app: Flask, request_id: str, uid: str, owner_name: st
         score_id = None
     progress.finish(request_id, result={"score": score, "scoreId": score_id,
                                         "request": brief})
+
+
+def _brief_now(saved: dict) -> dict:
+    """The brief, with the instruments the piece has now — a part may have been added."""
+    brief = dict(saved.get("brief") or {})
+    instruments = (saved.get("score") or {}).get("instruments")
+    if instruments:
+        brief["instruments"] = instruments
+    return brief
 
 
 def _display_name() -> str:

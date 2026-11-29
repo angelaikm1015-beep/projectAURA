@@ -29,7 +29,7 @@ import { ScoreView } from "../components/score-view";
 import { useAuth } from "../context/AuthContext";
 import {
   ApiError, compose, fetchComposeEstimate, fetchComposeProgress, fetchOptions,
-  reviseScore, undoRevision, updateScore, waitForComposition,
+  addPart, reviseScore, undoRevision, updateScore, waitForComposition,
 } from "../lib/api";
 import { describeBrief } from "../lib/brief";
 import { OPTIONS } from "../lib/options-data";
@@ -357,6 +357,18 @@ export default function ComposePage() {
     }
   }
 
+  async function handleAddPart(choice) {
+    if (!saved) return;
+    setRevising(true);
+    try {
+      const result = await addPart(saved.id, choice);
+      setScore(result.score);
+      setRevision({ summary: result.summary, canUndo: true });
+    } finally {
+      setRevising(false);
+    }
+  }
+
   async function handleUndo() {
     if (!saved) return;
     setRevising(true);
@@ -420,6 +432,7 @@ export default function ComposePage() {
         onVisibilityChange={saved ? handleShare : undefined}
         saving={sharing}
         onRevise={saved ? handleRevise : undefined}
+        onAddPart={saved ? handleAddPart : undefined}
         onUndo={handleUndo}
         canUndo={Boolean(revision?.canUndo)}
         revising={revising}

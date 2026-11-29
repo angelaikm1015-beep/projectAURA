@@ -1218,6 +1218,21 @@ textarea:focus {
 .revise__form { display: flex; flex-direction: column; gap: 8px; }
 .revise__form textarea { min-height: 66px; font-size: 0.82rem; }
 
+/* Adding an instrument, inside the same box. */
+.revise__add {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--card-border);
+}
+.revise__subhead { margin: 0; font-size: 0.82rem; font-weight: 600; }
+.revise__add select,
+.revise__add input { font-size: 0.82rem; }
+.revise__add .chips { gap: 5px; }
+.revise__add .chip { padding: 4px 10px; font-size: 0.76rem; }
+
 .revise__chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 
 .revise__chips button {

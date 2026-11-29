@@ -940,7 +940,90 @@ function ShareControl({ visibility, caption = "", saving, onChange }) {
  * sends the request to the model along with the music it already wrote and
  * changes only the lines it needs to.
  */
-function ReviseBox({ activeLabel, isPart, revising, summary, canUndo, onRevise, onUndo }) {
+const PART_ROLES = [
+  { value: "auto", label: "Let GPT decide" },
+  { value: "melody", label: "Double the melody" },
+  { value: "countermelody", label: "Countermelody" },
+  { value: "harmony", label: "Harmony" },
+  { value: "bass", label: "Bass" },
+];
+
+/*
+ * Adding an instrument: the new part is composed against the music already
+ * there — the melody, the bass and every bar's harmony — in the role chosen,
+ * and joins the score with its own sheet. It can be undone like any change.
+ */
+function AddPart({ revising, onAddPart }) {
+  const [instrument, setInstrument] = useState("");
+  const [role, setRole] = useState("auto");
+  const [wish, setWish] = useState("");
+  const [error, setError] = useState(null);
+  const groups = OPTIONS.scoreInstruments || [];
+
+  async function add(event) {
+    event.preventDefault();
+    if (!instrument) return;
+    setError(null);
+    try {
+      await onAddPart({ instrument, role, wish: wish.trim() });
+      setWish("");
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  return (
+    <form className="revise__add" onSubmit={add}>
+      <h3 className="revise__subhead">Add an instrument</h3>
+      <p className="revise__lede">
+        A new part, written to go with the melody and harmony that are already there.
+      </p>
+      <select
+        aria-label="Instrument to add"
+        value={instrument}
+        onChange={(event) => setInstrument(event.target.value)}
+        disabled={revising}
+      >
+        <option value="">Choose an instrument…</option>
+        {groups.map((group) => (
+          <optgroup key={group.group} label={group.group}>
+            {group.options.map((name) => <option key={name} value={name}>{name}</option>)}
+          </optgroup>
+        ))}
+      </select>
+      <div className="chips" role="radiogroup" aria-label="What the new part does">
+        {PART_ROLES.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={role === option.value}
+            className={`chip${role === option.value ? " is-selected" : ""}`}
+            onClick={() => setRole(option.value)}
+            disabled={revising}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+      <input
+        type="text"
+        maxLength={300}
+        placeholder="Anything else? e.g. only in the second half, keep it soft"
+        value={wish}
+        onChange={(event) => setWish(event.target.value)}
+        disabled={revising}
+      />
+      <button type="submit" className="btn btn-small" disabled={revising || !instrument}>
+        {revising ? "Writing the new part…" : "Add the part"}
+      </button>
+      {error && <p className="form-message is-error" role="alert">{error}</p>}
+    </form>
+  );
+}
+
+function ReviseBox({ activeLabel, isPart, revising, summary, canUndo, onRevise, onUndo,
+                     onAddPart }) {
   const [text, setText] = useState("");
   const [error, setError] = useState(null);
 
@@ -1003,6 +1086,8 @@ function ReviseBox({ activeLabel, isPart, revising, summary, canUndo, onRevise, 
           </li>
         ))}
       </ul>
+
+      {onAddPart && <AddPart revising={revising} onAddPart={onAddPart} />}
 
       {revising && (
         <p className="revise__working" aria-live="polite">
@@ -1095,6 +1180,7 @@ export function ScoreView({
   caption,
   onVisibilityChange,
   onRevise,
+  onAddPart,
   onUndo,
   canUndo = false,
   revising = false,
@@ -1197,6 +1283,7 @@ export function ScoreView({
               summary={revisionSummary}
               canUndo={canUndo}
               onRevise={onRevise}
+              onAddPart={onAddPart}
               onUndo={onUndo}
             />
           )}

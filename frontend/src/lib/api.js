@@ -216,6 +216,16 @@ export const reviseScore = (id, changeRequest) =>
     method: "POST", body: { request: changeRequest }, authenticated: true,
   });
 
+/**
+ * Add an instrument to a finished piece. The new part is composed against the
+ * music already there; `role` is "auto", "melody", "countermelody", "harmony"
+ * or "bass", and `wish` is optional words from the user.
+ */
+export const addPart = (id, { instrument, role, wish }) =>
+  request(`/api/scores/${id}/add-part`, {
+    method: "POST", body: { instrument, role, request: wish || "" }, authenticated: true,
+  });
+
 /** Put back the version from before the last change. */
 export const undoRevision = (id) =>
   request(`/api/scores/${id}/undo`, { method: "POST", authenticated: true });

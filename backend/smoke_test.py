@@ -1054,6 +1054,60 @@ if rag.CORPUS.exists():
 else:
     print("SKIP  rag tests: no corpus at", rag.CORPUS)
 
+# Adding an instrument to a finished piece, composed against what is there.
+import addpart
+add_prompts = []
+def add_answer(**kwargs):
+    prompt = kwargs["messages"][1]["content"]
+    add_prompts.append(prompt)
+    sections = [{"section": f"s{n}", "measures": ["@p E4:2 G4:2"] * int(b), "lower": []}
+                for n, b in re.findall(r"^SECTION s(\d+) .*?EXACTLY (\d+) measures", prompt, re.M)]
+    return FakeCompletion({"sections": sections, "summary": "It doubles the oboe's tune."})
+add_client = mock.Mock()
+add_client.chat.completions.create.side_effect = add_answer
+with mock.patch.object(composer, "client", return_value=add_client):
+    with_flute = addpart.add_part(deep_score, deep_request, "Flute", "melody", "softly")
+flute = next(w for w in with_flute["written"] if w["partId"] == "P6")
+check("add a part: a new instrument joins at the end, every old part kept as it was",
+      [e["name"] for e in with_flute["instruments"]][-1] == "Flute"
+      and len(with_flute["parts"]) == 6 and with_flute["parts"][-1]["label"] == "Flute"
+      and composer.abc_check.bar_count(flute["abc"]) == 40
+      and next(w for w in with_flute["written"] if w["partId"] == "P1")["abc"]
+      == deep_score["written"][0]["abc"], [p["label"] for p in with_flute["parts"]])
+check("  composed against the whole score and the harmony, with its role and the user's words",
+      "THE SCORE AS IT STANDS" in add_prompts[0] and "[P4] Oboe" in add_prompts[0]
+      and "harmony:" in add_prompts[0] and "double the main melody" in add_prompts[0]
+      and "softly" in add_prompts[0])
+check("  and finished like every deep part: held final chord, stored compact for MusicXML",
+      "!fermata!" in flute["abc"] and len(with_flute["compact"]["parts"]) == 6
+      and len(with_flute["compact"]["parts"][-1]["upper"]) == 40
+      and "MusicXML" not in str(musicxml.build(with_flute["compact"],
+                                              composer.build_roster(with_flute["instruments"])))[:0],
+      flute["abc"][-60:])
+with mock.patch.object(composer, "client", return_value=add_client):
+    with_violin = addpart.add_part(deep_score, deep_request, "Violin", "harmony", "")
+labels = [p["label"] for p in with_violin["parts"]]
+check("  a fourth violin goes with the violins; the oboe and piano keep their music",
+      labels[:5] == ["Violin I", "Violin II", "Violin III", "Violin IV", "Oboe"]
+      and next(w for w in with_violin["written"] if w["partId"] == "P5")["abc"]
+      == next(w for w in deep_score["written"] if w["partId"] == "P4")["abc"], labels)
+try:
+    addpart.add_part({**deep_score, "compact": None}, deep_request, "Flute")
+    refused = False
+except composer.ComposerError as error:
+    refused = error.status == 400 and "deep mode" in str(error)
+check("  a piece without its stored notes says it can't take a part", refused)
+with mock.patch.object(firebase_auth, "verify_id_token", return_value={"uid": "uid-123"}), \
+     mock.patch.object(app_module.library, "get",
+                       return_value={"score": deep_score, "brief": deep_request, "mine": True}), \
+     mock.patch.object(app_module.library, "replace_score", return_value={}), \
+     mock.patch.object(composer, "client", return_value=add_client):
+    r = client.post("/api/scores/piece-1/add-part", headers=AUTHED,
+                    json={"instrument": "Flute", "role": "countermelody"})
+check("POST /api/scores/<id>/add-part -> the piece with the new part, and what changed",
+      r.status_code == 200 and r.json["changedPartIds"] == ["P6"]
+      and r.json["summary"].startswith("Added Flute"), (r.status_code, r.json))
+
 # The compact notation itself.
 CLARINET = {"partId": "P9", "label": "Clarinet", "instrument": "Clarinet", "pitched": True,
             "staves": 1, "transpose": -2, "clef": "treble", "fullRange": "E3-C6",
