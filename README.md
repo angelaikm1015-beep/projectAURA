@@ -309,9 +309,16 @@ music there, and nothing waits for a solo. The plan carries only what decides
 the notes, and is the cheap part of the work now. It once took four fifths of a
 piece's time: 458 s of 564 for a 22-part piece at high effort, with a
 15,000-character brief. It now runs at medium effort with a brief of about
-6,000 characters: no textbook passages (those go to the passage writers, who
-write the notes), no per-part ranges or techniques, and no player roles, which
-come from the notes call alongside the score. Solos run at medium effort and are rewritten only when the melody
+6,000 characters: no per-part ranges or techniques, only two textbook passages,
+and no player roles, which come from the notes call alongside the score. Before
+the plan, a short call of its own at high effort (`_compose_themes`,
+`DEEP_THEMES_EFFORT`) decides the key, meter, tempo and title and composes the
+themes with their chords. Theme A is what the listener carries away, and it is
+written into the score note for note, so it gets the most thought. The plan is
+then given the themes as already composed, with the key, meter and tempo fixed
+in its schema; if the themes call fails, the plan writes them itself. Solos run
+at high effort and go back to be rewritten if the melody checker finds any
+fault. Solos run at medium effort and are rewritten only when the melody
 checker finds two or more faults. Each finished piece logs, and stores, where
 its time went (`timings`: plan, score, engrave, total). The progress bar
 follows each step on its own expected clock (`stageSeconds` from

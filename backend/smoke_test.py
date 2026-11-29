@@ -756,7 +756,7 @@ import musicxml
 import xml.etree.ElementTree as ElementTree
 from fractions import Fraction
 
-for schema_name, schema in (("PLAN_SCHEMA", deep.PLAN_SCHEMA),
+for schema_name, schema in (("PLAN_SCHEMA", deep.PLAN_SCHEMA), ("THEMES_SCHEMA", deep.THEMES_SCHEMA),
                             ("passage_schema", deep.passage_schema(ROSTER))):
     schema_problems = walk_schema(schema)
     check(f"deep.{schema_name} is valid for strict Structured Outputs",
@@ -801,8 +801,11 @@ def deep_answer(**kwargs):
     prompt = kwargs["messages"][1]["content"]
     deep_calls.append(name)
     deep_prompts.append((name, prompt, kwargs["messages"][0]["content"]))
+    if name == "deep_themes":
+        plan = deep_plan_now[0]
+        return FakeCompletion({**{k: plan[k] for k in deep.IDENTITY}, "themes": plan["themes"]})
     if name == "deep_plan":
-        return FakeCompletion(deep_plan_now[0])
+        return FakeCompletion({k: v for k, v in deep_plan_now[0].items() if k != "themes"})
     if name == "notes":
         return FakeCompletion({"partRoles": [{"partId": "P1", "role": "Leads the strings."}],
                                "programNote": "A test.", "rehearsalTips": "Count.",
@@ -836,9 +839,15 @@ with mock.patch.object(composer, "client", return_value=deep_client):
     deep_score = deep.compose(deep_request)
 
 # 20 + 16 bars don't fit one 32-bar passage: two passages, the coda with the B section.
-check("deep: one plan, then at once one call per passage for the whole orchestra, and the notes",
-      deep_calls[0] == "deep_plan" and sorted(deep_calls[1:]) == ["notes", "passage", "passage"],
-      deep_calls)
+check("deep: the themes, then the plan, then at once a call per passage and the notes",
+      deep_calls[:2] == ["deep_themes", "deep_plan"]
+      and sorted(deep_calls[2:]) == ["notes", "passage", "passage"], deep_calls)
+themes_prompt = next(p for n, p, _ in deep_prompts if n == "deep_themes")
+check("  the themes get a call of their own, with the melody rules, at the most thought",
+      deep.THEMES_EFFORT == "high" and "THE MAIN MELODY" in themes_prompt
+      and "Make it sing" in themes_prompt)
+check("  and the plan builds on them as already composed",
+      "THE THEMES — already composed" in next(p for n, p, _ in deep_prompts if n == "deep_plan"))
 check("  the words around the music come from their own quick call, not the plan",
       deep_score["programNote"] == "A test." and deep_score["rehearsalTips"] == "Count."
       and "programNote" not in deep.PLAN_SCHEMA["properties"]
@@ -911,7 +920,7 @@ with mock.patch.object(composer, "client", return_value=deep_client):
 solo_prompts = [p for n, p, _ in deep_prompts if n == "solo"]
 rewrite = next((p for p in solo_prompts if "WHAT IS WRONG WITH IT" in p), "")
 check("deep: a solo is composed on its own, alongside the score, and sent back once for its faults",
-      deep_calls[0] == "deep_plan" and deep_calls.count("solo") == 2
+      deep_calls[:2] == ["deep_themes", "deep_plan"] and deep_calls.count("solo") == 2
       and deep_calls.count("passage") >= 1 and "Awkward leaps" in rewrite, deep_calls)
 solo_prompt = next(p for p in solo_prompts if "YOUR FIRST VERSION" not in p)
 check("  with the melodic rules, the soloist's singing register and Berlioz on its voice",
@@ -950,9 +959,10 @@ check("  a singing line passes", not melody.critique(sung, 1, "Woodwinds", ["C"]
       melody.critique(sung, 1, "Woodwinds", ["C"] * 8, Fraction(8), Fraction(2)))
 
 plan_prompt = next(p for n, p, _ in deep_prompts if n == "deep_plan")
-check("deep: the plan is lean — medium effort, no textbook passages, no per-part ranges",
-      deep.PLAN_EFFORT == "medium" and "FROM THE ORCHESTRATION TEXTBOOKS" not in plan_prompt
-      and "stay within" not in plan_prompt and "THE ENSEMBLE: [P1]" in plan_prompt
+check("deep: the plan is lean — medium effort, no per-part ranges, two textbook passages",
+      deep.PLAN_EFFORT == "medium" and "stay within" not in plan_prompt
+      and "THE ENSEMBLE: [P1]" in plan_prompt
+      and ("FROM THE ORCHESTRATION TEXTBOOKS" in plan_prompt or not rag.CORPUS.exists())
       and "partRoles" not in deep.PLAN_SCHEMA["properties"])
 check("  the players' roles come from the notes call and reach their sheets",
       next(w for w in deep_score["written"] if w["partId"] == "P1")["performanceNote"]

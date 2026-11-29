@@ -62,11 +62,15 @@ _log = logging.getLogger(__name__)
 # of 564 on a 22-part piece). What makes the music good is enforced in code and
 # written by the passages, so the plan gets the same effort they do.
 PLAN_EFFORT = os.environ.get("DEEP_PLAN_EFFORT", "medium")
+# The themes are what a listener carries away — theme A is written into the
+# score note for note wherever it is stated — so they get the most thought, in
+# a short call of their own before the plan.
+THEMES_EFFORT = os.environ.get("DEEP_THEMES_EFFORT", "high")
 WRITE_EFFORT = os.environ.get("DEEP_WRITE_EFFORT", "medium")
 # A solo is a few bars for one instrument with clear rules and a checker behind
 # it: it doesn't need the plan's thinking time.
-SOLO_EFFORT = os.environ.get("DEEP_SOLO_EFFORT", "medium")
-SOLO_REWRITE_FAULTS = 2   # a solo goes back only if the checker finds this many
+SOLO_EFFORT = os.environ.get("DEEP_SOLO_EFFORT", "high")
+SOLO_REWRITE_FAULTS = 1   # a solo goes back if the checker finds anything
 CALL_TIMEOUT = float(os.environ.get("DEEP_CALL_TIMEOUT", "900"))
 CONCURRENCY = int(os.environ.get("DEEP_CONCURRENCY", "8"))
 MAX_TOKENS = composer.MAX_OUTPUT_TOKENS
@@ -76,11 +80,12 @@ SECTION_BARS = 24     # the longest section the plan may have
 ATTEMPTS = 2          # a call that fails outright is asked for again
 
 # Used only for the estimate shown before the button is pressed.
-PLAN_SECONDS = 90
-PLAN_SECONDS_PER_PART = 6
-SOLO_SECONDS = 90
-PASSAGE_SECONDS = 60          # measured: 106 s for a 22-part passage round
-PASSAGE_SECONDS_PER_PART = 3
+THEMES_SECONDS = 75
+PLAN_SECONDS = 55             # measured: 98 s for a 22-part plan at medium effort
+PLAN_SECONDS_PER_PART = 2
+SOLO_SECONDS = 120
+PASSAGE_SECONDS = 45          # measured: 77 s for a 22-part passage round
+PASSAGE_SECONDS_PER_PART = 1.5
 
 TEXTURES = ("tutti", "reduced", "solo")
 ACCOMPANIMENTS = ("sustained", "arpeggio", "repeated", "offbeat", "pedal",
@@ -149,6 +154,16 @@ PLAN_SCHEMA = _obj({
     "sections": {"type": "array", "items": SECTION_SCHEMA,
                  "description": "The whole piece, in order."},
 })
+
+# The piece's identity, decided first and by itself: key, meter, tempo, and the
+# themes written out with their chords.
+THEMES_SCHEMA = _obj({
+    **{key: _PLAN_FIELDS[key] for key in ("title", "tempoText", "tempoBpm", "beatUnit",
+                                          "timeSignature", "concertKey")},
+    "themes": {"type": "array", "items": THEME_SCHEMA,
+               "description": "Two or three themes, each four to eight bars."},
+})
+IDENTITY = ("title", "tempoText", "tempoBpm", "beatUnit", "timeSignature", "concertKey")
 
 # The words around the music — written by a quick call of its own, alongside
 # the score, so the plan's thinking time goes only on what decides the notes.
@@ -287,7 +302,71 @@ def _plan_brief(request: dict, roster: list) -> list:
     return lines
 
 
-def _plan_prompt(request: dict, roster: list) -> str:
+THEME_RULES = [
+    "THEMES — two or three, written out in the measure notation below (home key,",
+    "concert pitch), four to eight measures each, each with its chord per measure.",
+    "  * Theme A is THE MAIN MELODY of the piece, its identity: a tune anyone could",
+    "    sing back after one hearing. It is written into the score note for note",
+    "    wherever it is stated — the opening, the climax, near the end — so make it",
+    "    complete and beautiful.",
+    "  * Make it sing: mostly steps, a leap as an event (a third up to a sixth) that",
+    "    turns back by step, no tritone or seventh leaps; one high point about two",
+    "    thirds through; a distinctive rhythm that comes back; phrases of two and",
+    "    four bars that breathe and end on a long chord tone. Mostly quarters and",
+    "    eighths — character, not speed. No chromatic runs.",
+    "  * Between G3 and C6 at concert pitch; the players take it into their own",
+    "    register.",
+    "  * Theme B contrasts with it in contour, rhythm and mode; a theme C, if any,",
+    "    is new material for the second half.",
+    "  * chords: triads and seventh chords in the orchestra's language — no jazz",
+    "    extensions. The melody's strong beats sit on them.",
+]
+
+
+def _themes_prompt(request: dict, roster: list) -> str:
+    return "\n".join([
+        *_plan_brief(request, roster),
+        "",
+        "YOUR JOB RIGHT NOW: compose the piece's melodies, before anything else is",
+        "planned. Choose the home key, meter and tempo the mood asks for, give the",
+        "piece a title, and write its themes. The form and every part are then",
+        "built from them.",
+        "",
+        *THEME_RULES,
+        f"  * The mood's own gestures: {composer.MOOD_GESTURES.get(request['mood'], '')}.",
+        "",
+        *rag.guidance(roster, "melody phrase singing expressive", limit=1, topics=rag.MELODY),
+        "",
+        compact.NOTATION,
+    ])
+
+
+def _compose_themes(request: dict, roster: list, model: str):
+    """The piece's identity and themes from a call of their own, or None."""
+    reply, error = _asked("deep_themes", _themes_prompt(request, roster),
+                          choices.constrain(THEMES_SCHEMA, request), THEMES_EFFORT, model)
+    themes = [t for t in (reply or {}).get("themes") or [] if t.get("measures")]
+    if not reply or not themes:
+        _log.warning("Deep: the themes call gave nothing usable (%s); the plan writes them",
+                     error)
+        return None
+    return {**{key: reply.get(key) for key in IDENTITY}, "themes": themes}
+
+
+def _fixed(schema: dict, themes: dict) -> dict:
+    """The plan schema with the themes call's choices fixed and its themes left out."""
+    import copy
+    schema = copy.deepcopy(schema)
+    fields = schema["properties"]
+    for key in IDENTITY:
+        if key in fields and themes.get(key) not in (None, ""):
+            fields[key]["enum"] = [themes[key]]
+    fields.pop("themes", None)
+    schema["required"] = [key for key in schema["required"] if key != "themes"]
+    return schema
+
+
+def _plan_prompt(request: dict, roster: list, themes: dict = None) -> str:
     level = request["level"]
     return "\n".join([
         *_plan_brief(request, roster),
@@ -296,13 +375,7 @@ def _plan_prompt(request: dict, roster: list) -> str:
         "full score — every instrument together — by a composer working from this",
         "plan. Passages are written at the same time, so the plan is what they share.",
         "",
-        "THEMES — two or three, written out in the measure notation below (home key,",
-        "concert pitch), four to eight measures each, each with its chord per measure.",
-        "Theme A is THE MAIN MELODY of the piece, its identity: a tune anyone could",
-        "sing back after one hearing — a distinctive rhythm, a clear contour with one",
-        "high point, a phrase that ends. It is written into the score exactly as you",
-        "give it wherever it is stated, so make it complete and beautiful. Theme B",
-        "contrasts with it in contour, rhythm and mode.",
+        *(_given_themes(themes) if themes else THEME_RULES),
         "",
         f"SECTIONS — the whole piece in order, 4 to 16 bars each, {_total(request)}",
         "in total, with a real shape: exposition, contrast, development, one climax",
@@ -333,13 +406,38 @@ def _plan_prompt(request: dict, roster: list) -> str:
         "    together, everyone else resting.",
         "",
         "",
+        *rag.guidance(roster, "composition of the orchestra full tutti balance harmony "
+                              "doubling combined groups", limit=2,
+                      topics=rag.HARMONY + rag.TEXTURE),
+        "",
         compact.NOTATION,
     ])
 
 
-def _plan(request: dict, roster: list, model: str) -> dict:
-    plan = _call(_plan_prompt(request, roster), "deep_plan",
-                 choices.constrain(PLAN_SCHEMA, request), PLAN_EFFORT, model)
+def _given_themes(themes: dict) -> list:
+    lines = [f"THE PIECE: \"{themes['title']}\", {themes['concertKey']}, {themes['timeSignature']}, "
+             f"{themes['tempoText']} ({themes['tempoBpm']} bpm) — already decided.",
+             "THE THEMES — already composed; build the whole piece from them (theme A is",
+             "the main melody):"]
+    for theme in themes["themes"]:
+        lines.append(f"  [{theme.get('id')}] " + " | ".join(theme.get("measures") or [])
+                     + f"   chords: {' | '.join(theme.get('chords') or [])}"
+                     + f"   — {theme.get('description', '')}")
+    return lines
+
+
+def _plan(request: dict, roster: list, model: str, report=None) -> dict:
+    began = time.monotonic()
+    themes = _compose_themes(request, roster, model)
+    themes_seconds = round(time.monotonic() - began)
+    if report:
+        report("planning", 1, 2)
+    schema = choices.constrain(PLAN_SCHEMA, request)
+    plan = _call(_plan_prompt(request, roster, themes), "deep_plan",
+                 _fixed(schema, themes) if themes else schema, PLAN_EFFORT, model)
+    if themes:
+        plan.update(themes)
+    plan["_themesSeconds"] = themes_seconds
     composer._tidy_labels(plan)
     home = plan["concertKey"]
     part_ids = {part["partId"] for part in roster}
@@ -935,7 +1033,7 @@ def estimate_seconds(part_count: int, level: str = None) -> dict:
     parts = max(1, part_count)
     passages = math.ceil(_bars_for(level) / (PASSAGE_BARS * 0.8))
     waves = math.ceil(passages / CONCURRENCY)
-    plan = PLAN_SECONDS + PLAN_SECONDS_PER_PART * parts
+    plan = THEMES_SECONDS + PLAN_SECONDS + PLAN_SECONDS_PER_PART * parts
     score = max(waves * (PASSAGE_SECONDS + PASSAGE_SECONDS_PER_PART * parts),
                 SOLO_SECONDS if parts >= 2 else 0) * 1.15
     typical = plan + score + 5
@@ -956,11 +1054,11 @@ def compose(request: dict, report=None) -> dict:
     started = time.monotonic()
     timings = {}
     if report:
-        report("planning", 0, 1)
-    plan = _plan(request, roster, model)
+        report("planning", 0, 2)
+    plan = _plan(request, roster, model, report)
     timings["plan"] = round(time.monotonic() - started)
     if report:
-        report("planning", 1, 1)
+        report("planning", 2, 2)
 
     # Everything after the plan at once: every passage of the score, every solo,
     # and the notes. A solo's passage drafts it too, so nothing waits for it;
@@ -1036,5 +1134,6 @@ def compose(request: dict, report=None) -> dict:
     result["repairs"] = repairs
     timings["total"] = round(time.monotonic() - started)
     timings["engrave"] = timings["total"] - timings["plan"] - timings["score"]
-    result["timings"] = {**timings, "passages": len(passages), "solos": len(solos)}
+    result["timings"] = {**timings, "themes": plan.get("_themesSeconds"),
+                         "passages": len(passages), "solos": len(solos)}
     return result
