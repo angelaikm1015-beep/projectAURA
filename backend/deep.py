@@ -58,7 +58,10 @@ from composer import ComposerError, UNIT_NOTE_LENGTH, _obj
 
 _log = logging.getLogger(__name__)
 
-PLAN_EFFORT = os.environ.get("DEEP_PLAN_EFFORT", "high")
+# The plan was the slow step — four fifths of a piece's time at "high" (458 s
+# of 564 on a 22-part piece). What makes the music good is enforced in code and
+# written by the passages, so the plan gets the same effort they do.
+PLAN_EFFORT = os.environ.get("DEEP_PLAN_EFFORT", "medium")
 WRITE_EFFORT = os.environ.get("DEEP_WRITE_EFFORT", "medium")
 # A solo is a few bars for one instrument with clear rules and a checker behind
 # it: it doesn't need the plan's thinking time.
@@ -73,10 +76,11 @@ SECTION_BARS = 24     # the longest section the plan may have
 ATTEMPTS = 2          # a call that fails outright is asked for again
 
 # Used only for the estimate shown before the button is pressed.
-PLAN_SECONDS = 240
-SOLO_SECONDS = 150
-PASSAGE_SECONDS = 150
-PASSAGE_SECONDS_PER_PART = 20
+PLAN_SECONDS = 90
+PLAN_SECONDS_PER_PART = 6
+SOLO_SECONDS = 90
+PASSAGE_SECONDS = 60          # measured: 106 s for a 22-part passage round
+PASSAGE_SECONDS_PER_PART = 3
 
 TEXTURES = ("tutti", "reduced", "solo")
 ACCOMPANIMENTS = ("sustained", "arpeggio", "repeated", "offbeat", "pedal",
@@ -144,15 +148,15 @@ PLAN_SCHEMA = _obj({
                "description": "Two or three themes, each four to eight bars."},
     "sections": {"type": "array", "items": SECTION_SCHEMA,
                  "description": "The whole piece, in order."},
-    "partRoles": {"type": "array", "items": _obj({
-        "partId": {"type": "string"},
-        "role": {"type": "string", "description": "One sentence for the player."},
-    })},
 })
 
 # The words around the music — written by a quick call of its own, alongside
 # the score, so the plan's thinking time goes only on what decides the notes.
 NOTES_SCHEMA = _obj({
+    "partRoles": {"type": "array", "items": _obj({
+        "partId": {"type": "string"},
+        "role": {"type": "string", "description": "One sentence for the player."},
+    })},
     "programNote": {"type": "string", "description": "2-4 sentences for the players."},
     "rehearsalTips": {"type": "string", "description": "2-3 sentences."},
     "conductor": composer.CONDUCTOR_SCHEMA,
@@ -259,12 +263,34 @@ def _total(request: dict) -> str:
     return f"{target[1]} bars" if target[0] == "bars" else "the LENGTH above"
 
 
+def _plan_brief(request: dict, roster: list) -> list:
+    """What the planner needs to know, and no more: the plan decides the form and
+    the harmony, not who can play which note, so the ranges, clefs and
+    techniques the passage writers get are left out of it."""
+    level = options.LEVELS_BY_VALUE[request["level"]]
+    mood = options.MOODS_BY_VALUE[request["mood"]]
+    group = options.ENSEMBLE_GROUPS_BY_VALUE[request["ensembleGroup"]]
+    lines = [
+        "THE ENSEMBLE: " + ", ".join(f"[{p['partId']}] {p['label']}" for p in roster),
+        f"WHO IS PLAYING: {group['label']} — {group['guidance']}",
+        f"PLAYING LEVEL: {level['label']}. This level asks for:",
+        *[f"  {line}" for line in composer.LEVEL_DEMANDS[request["level"]]],
+        f"MOOD — the theme of the piece: {mood['label'].upper()}. {mood['guidance']}",
+        choices.length_line(request)
+        or f"LENGTH: {_length(request['level'])} measures in total, every one composed.",
+        "CONDUCTOR: " + ("yes — tempo changes and fermatas are possible." if request["conductor"]
+                         else "none — one steady tempo throughout."),
+    ]
+    if request.get("notes"):
+        lines.append(f"ALSO REQUESTED BY THE USER: {request['notes']}")
+    lines += choices.choice_lines(request)
+    return lines
+
+
 def _plan_prompt(request: dict, roster: list) -> str:
     level = request["level"]
     return "\n".join([
-        composer.build_user_prompt(
-            request, roster,
-            length=f"LENGTH: {_length(level)} measures in total, every one composed."),
+        *_plan_brief(request, roster),
         "",
         "YOUR JOB RIGHT NOW: plan the piece. Next, each passage of it is written as a",
         "full score — every instrument together — by a composer working from this",
@@ -306,11 +332,6 @@ def _plan_prompt(request: dict, roster: list) -> str:
         "    sound like one instrument: a few layers, each of several players moving",
         "    together, everyone else resting.",
         "",
-        "partRoles: one entry per player — what they do across the piece.",
-        "",
-        *rag.guidance(roster, "composition of the orchestra full tutti balance harmony "
-                              "doubling melody combined groups", limit=3,
-                      topics=rag.HARMONY + rag.TEXTURE),
         "",
         compact.NOTATION,
     ])
@@ -401,6 +422,7 @@ def _notes_prompt(plan: dict, request: dict, roster: list) -> str:
         "",
         *_form_lines(plan, roster, []),
         "",
+        "partRoles: one entry per player — what they do across the piece, one sentence.",
         "programNote: 2-4 sentences for the players on what the piece is and how it goes.",
         "rehearsalTips: 2-3 sentences on what to rehearse, naming measures and parts.",
         "conductor: " + ("fill it in — real measure numbers from the form above and the "
@@ -903,19 +925,23 @@ def _bars_for(level: str) -> int:
 
 
 def estimate_seconds(part_count: int, level: str = None) -> dict:
-    """How long deep composing usually takes, as a range."""
+    """How long deep composing usually takes, as a range, with each step's share.
+
+    The plan is one call that grows with the ensemble; then the passages, the
+    solos and the notes all run at once, and the slowest of them sets the pace.
+    ``stageSeconds`` lets the progress bar follow each step on its own clock.
+    """
     level = level if level in composer.LENGTHS else "pro"
+    parts = max(1, part_count)
     passages = math.ceil(_bars_for(level) / (PASSAGE_BARS * 0.8))
     waves = math.ceil(passages / CONCURRENCY)
-    # The plan, then every passage at once: each is one call for the whole
-    # orchestra, longer the more players it writes for.
-    # The plan, then one round of calls at once — the passages, the solos (a
-    # rewrite sometimes doubles one) and the notes; the slowest sets the pace.
-    per_passage = PASSAGE_SECONDS + PASSAGE_SECONDS_PER_PART * max(1, part_count)
-    solo = SOLO_SECONDS * 1.5 if part_count >= 2 else 0
-    typical = PLAN_SECONDS + max(waves * per_passage, solo) * 1.2
-    return {"lowSeconds": int(typical * 0.6), "highSeconds": int(typical * 1.7),
-            "typicalSeconds": int(typical)}
+    plan = PLAN_SECONDS + PLAN_SECONDS_PER_PART * parts
+    score = max(waves * (PASSAGE_SECONDS + PASSAGE_SECONDS_PER_PART * parts),
+                SOLO_SECONDS if parts >= 2 else 0) * 1.15
+    typical = plan + score + 5
+    return {"lowSeconds": int(typical * 0.6), "highSeconds": int(typical * 1.8),
+            "typicalSeconds": int(typical),
+            "stageSeconds": {"planning": int(plan), "writing": int(score), "engraving": 5}}
 
 
 def compose(request: dict, report=None) -> dict:
@@ -974,6 +1000,7 @@ def compose(request: dict, report=None) -> dict:
     if not texts:
         raise errors[0] if errors else ComposerError("Nothing could be written this time. "
                                                      "Please try again.")
+    plan["partRoles"] = notes.get("partRoles") or []
     plan["programNote"] = str(notes.get("programNote") or "")
     plan["rehearsalTips"] = str(notes.get("rehearsalTips") or "")
     plan["conductor"] = notes.get("conductor") if request["conductor"] else None

@@ -124,103 +124,227 @@ function stripRepeatedNames(tune) {
 }
 
 /*
- * Following the music on the page. While the piece plays, the bar being heard
- * is tinted across the whole system — every instrument at once — and a line
- * moves through it in time with the sound, so a reader always knows where the
- * music is. When the music reaches the next system the page scrolls to it.
+ * Following the music on the page, two ways at once:
  *
- * abcjs tags every note and rest it draws with its bar (abcjs-mm0 is bar 1),
- * so the bar's extent is the union of its notes' boxes. Position comes from
- * the player's audio clock on every animation frame, so the line moves
- * smoothly and slows with the ritardando at the end.
+ * - a playhead: a shaded column across the whole system, every staff, around
+ *   the notes sounding now, stepping on to the next notes as they are played
+ *   and down to the next system when the music moves there;
+ * - the notes being heard light up, in every staff, for exactly as long as
+ *   they sound.
+ *
+ * Both come from the notes themselves, not from bar numbers. abcjs records on
+ * each note and rest it engraves the SVG it drew (abselem.elemset) and its real
+ * length (abselem.duration, in whole notes); building the audio sequence stamps
+ * its start (currentTrackWholeNotes). The position comes from the player's
+ * audio clock on every animation frame, through the same timing the sound
+ * uses, so both stay with what is heard and slow down with the ritardando.
  */
+const PLAYING_CLASS = "is-playing";
 const SVG_NS = "http://www.w3.org/2000/svg";
-const BAR_PADDING = 7;
+const PLAYHEAD_REACH = 10;        // how far above and below the staves the column reaches
+const COLUMN_PADDING = 5;         // around the notes it covers
+const COLUMN_MIN = 18;            // the narrowest it gets
+// The app's olive accent, see-through, so the notes under it stay readable.
+const COLUMN_LOOK = {
+  fill: "#55632f", "fill-opacity": "0.18",
+  stroke: "#55632f", "stroke-opacity": "0.35", "stroke-width": "1",
+  "pointer-events": "none",
+};
+const NEAR = 24;                  // how far from the notes' middle a mark still counts
 
-function barBox(host, index, cache) {
-  if (cache.has(index)) return cache.get(index);
-  const elements = [...host.querySelectorAll(`.abcjs-mm${index}`)]
-    .filter((el) => el.ownerSVGElement && typeof el.getBBox === "function");
-  let box = null;
-  if (elements.length) {
-    const svg = elements[0].ownerSVGElement;
-    let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity;
-    for (const el of elements) {
-      if (el.ownerSVGElement !== svg) continue;
-      const b = el.getBBox();
-      if (!b.width && !b.height) continue;
-      x1 = Math.min(x1, b.x); y1 = Math.min(y1, b.y);
-      x2 = Math.max(x2, b.x + b.width); y2 = Math.max(y2, b.y + b.height);
-    }
-    if (x1 < x2) {
-      box = { svg, x: x1 - BAR_PADDING, y: y1 - BAR_PADDING,
-              width: x2 - x1 + 2 * BAR_PADDING, height: y2 - y1 + 2 * BAR_PADDING };
+/**
+ * { spans, onsets } for a played tune, in bars:
+ * spans  — every sounding note, [{ start, end, elems }], for lighting up;
+ * onsets — every moment something starts, notes and rests, [{ start, end, elems }],
+ *          for placing the playhead.
+ */
+function timeline(tune) {
+  const meter = tune?.getMeterFraction?.();
+  const perBar = meter?.den ? meter.num / meter.den : 1;
+  const spans = [];
+  const onsets = new Map();
+  for (const line of tune?.lines || []) {
+    for (const staff of line.staff || []) {
+      for (const voice of staff.voices || []) {
+        for (const el of voice) {
+          if (el.el_type !== "note") continue;
+          const at = Array.isArray(el.currentTrackWholeNotes)
+            ? el.currentTrackWholeNotes[0] : el.currentTrackWholeNotes;
+          const elems = el.abselem?.elemset;
+          const length = el.abselem?.duration;
+          if (at == null || !elems?.length || !(length > 0)) continue;
+          const start = at / perBar;
+          const end = (at + length) / perBar;
+          if (!el.rest) spans.push({ start, end, elems });
+          const key = Math.round(start * 100000);
+          const onset = onsets.get(key) || { start, end, elems: [], heads: [] };
+          onset.end = Math.max(onset.end, end);
+          onset.elems.push(...elems);
+          onset.heads.push(...headsOf(el.abselem));
+          onsets.set(key, onset);
+        }
+      }
     }
   }
-  cache.set(index, box);
-  return box;
+  return {
+    spans: spans.sort((x, y) => x.start - y.start),
+    onsets: [...onsets.values()].sort((x, y) => x.start - y.start),
+  };
 }
 
-function usePlayhead(host, player, abc, size) {
+/**
+ * Where a note's heads (or a rest's glyph) were laid out: [{ x, w }] in the
+ * page's coordinates. Only the heads — the group abcjs draws for a note also
+ * holds its dynamics, text, accents and fermatas, and measuring those put the
+ * column under the next note but one.
+ */
+function headsOf(abselem) {
+  if (!abselem) return [];
+  if (abselem.heads?.length) {
+    return abselem.heads.filter((h) => Number.isFinite(h.x)).map((h) => ({ x: h.x, w: h.w || 0 }));
+  }
+  const rest = (abselem.children || []).find((c) => typeof c.c === "string" && c.c.startsWith("rests"));
+  return rest && Number.isFinite(rest.x) ? [{ x: rest.x, w: rest.w || 0 }] : [];
+}
+
+/** Where an onset is drawn: its system's <svg>, and the column around its heads. */
+function place(onset) {
+  if (onset.svg !== undefined) return onset;
+  const svg = onset.elems[0]?.ownerSVGElement || null;
+  onset.svg = svg;
+  // The vertical reach of the system, from what is drawn for these notes.
+  onset.boxes = onset.elems
+    .filter((el) => el.ownerSVGElement === svg && typeof el.getBBox === "function")
+    .map((el) => el.getBBox())
+    .filter((b) => b.width || b.height);
+  const heads = onset.heads;
+  if (heads.length) {
+    // Heads of one moment line up down the system; a stray one (a grace note,
+    // a displaced second) is kept out by staying near their median.
+    const centres = heads.map((h) => h.x + h.w / 2).sort((p, q) => p - q);
+    const middle = centres[Math.floor(centres.length / 2)];
+    const near = heads.filter((h) => Math.abs(h.x + h.w / 2 - middle) <= NEAR);
+    const left = Math.min(...near.map((h) => h.x)) - COLUMN_PADDING;
+    const right = Math.max(...near.map((h) => h.x + h.w)) + COLUMN_PADDING;
+    const width = Math.max(COLUMN_MIN, right - left);
+    onset.left = (left + right) / 2 - width / 2;
+    onset.width = width;
+  }
+  return onset;
+}
+
+/** The vertical reach and right edge of a system, from everything played in it. */
+function systemOf(svg, onsets, cache) {
+  if (cache.has(svg)) return cache.get(svg);
+  let top = Infinity, bottom = -Infinity, right = -Infinity;
+  for (const onset of onsets) {
+    if (place(onset).svg !== svg) continue;
+    for (const b of onset.boxes) {
+      top = Math.min(top, b.y);
+      bottom = Math.max(bottom, b.y + b.height);
+      right = Math.max(right, b.x + b.width);
+    }
+  }
+  const system = Number.isFinite(top) ? { top, bottom, right } : null;
+  cache.set(svg, system);
+  return system;
+}
+
+function usePlayhead(tuneRef, player, abc, size) {
   const state = player?.state;
   // The player hands out a fresh function each render; the animation reads the
   // latest one through a ref rather than restarting five times a second.
   const positionRef = useRef(null);
   positionRef.current = player?.position;
   useEffect(() => {
-    const node = host.current;
-    if (!node || state !== "playing") return undefined;
-    const cache = new Map();
-    const bar = document.createElementNS(SVG_NS, "rect");
-    bar.setAttribute("class", "sheet-playhead__bar");
-    bar.setAttribute("rx", "6");
-    const line = document.createElementNS(SVG_NS, "line");
-    line.setAttribute("class", "sheet-playhead__line");
+    if (state !== "playing" && state !== "paused") return undefined;
+    let music = null;
+    let next = 0;                 // the first note not yet lit
+    let current = 0;              // the onset the playhead stands on
+    let last = -1;                // where the music was a frame ago
     let svgShown = null;
+    const systems = new Map();
+    const lit = new Set();
     let frame = 0;
+
+    const column = document.createElementNS(SVG_NS, "rect");
+    column.setAttribute("class", "sheet-playhead__column");
+    column.setAttribute("rx", "5");
+    // Its look is set on the element itself, not only in the stylesheet: an
+    // SVG shape with no fill is drawn solid black, and a column like that hides
+    // the very notes it is pointing at.
+    for (const [name, value] of Object.entries(COLUMN_LOOK)) column.setAttribute(name, value);
+
+    const light = (span, on) => {
+      for (const g of span.elems) g.classList?.toggle(PLAYING_CLASS, on);
+    };
+    const clear = () => { lit.forEach((span) => light(span, false)); lit.clear(); };
 
     const draw = () => {
       frame = requestAnimationFrame(draw);
       const at = positionRef.current?.();
       if (at == null) return;
-      const index = Math.floor(at);
-      const box = barBox(node, index, cache);
-      if (!box) return;
-      if (bar.ownerSVGElement !== box.svg) {
-        box.svg.insertBefore(bar, box.svg.firstChild);   // behind the notes
-        box.svg.appendChild(line);                        // in front of them
+      // The audio sequence stamps the notes' times when playback starts.
+      if (!music) {
+        music = timeline(tuneRef.current);
+        if (!music.onsets.length) { music = null; return; }
       }
-      bar.setAttribute("x", box.x);
-      bar.setAttribute("y", box.y);
-      bar.setAttribute("width", box.width);
-      bar.setAttribute("height", box.height);
-      const x = box.x + BAR_PADDING + (box.width - 2 * BAR_PADDING) * (at - index);
-      line.setAttribute("x1", x);
-      line.setAttribute("x2", x);
-      line.setAttribute("y1", box.y);
-      line.setAttribute("y2", box.y + box.height);
+      const { spans, onsets } = music;
+      if (at < last) {            // jumped back: start the bookkeeping again
+        clear();
+        next = 0;
+        current = 0;
+      }
+      last = at;
+
+      // The notes sounding now.
+      while (next < spans.length && spans[next].start <= at) {
+        const span = spans[next];
+        next += 1;
+        if (span.end > at) { lit.add(span); light(span, true); }
+      }
+      for (const span of lit) {
+        if (span.end <= at) { lit.delete(span); light(span, false); }
+      }
+
+      // The playhead: a column around the notes that started last.
+      while (current + 1 < onsets.length && onsets[current + 1].start <= at) current += 1;
+      const here = place(onsets[current]);
+      if (!here.svg || here.left == null) return;
+      const system = systemOf(here.svg, onsets, systems);
+      if (!system) return;
+      if (column.ownerSVGElement !== here.svg) {
+        here.svg.insertBefore(column, here.svg.firstChild);   // behind the notes
+      }
+      const top = system.top - PLAYHEAD_REACH;
+      column.setAttribute("x", here.left);
+      column.setAttribute("y", top);
+      column.setAttribute("width", here.width);
+      column.setAttribute("height", system.bottom - system.top + 2 * PLAYHEAD_REACH);
+
       // A new system: bring it into view if it isn't already.
-      if (box.svg !== svgShown) {
-        svgShown = box.svg;
-        const rect = box.svg.getBoundingClientRect();
+      if (here.svg !== svgShown) {
+        svgShown = here.svg;
+        const rect = here.svg.getBoundingClientRect();
         if (rect.top < 80 || rect.bottom > window.innerHeight - 40) {
-          box.svg.scrollIntoView({ behavior: "smooth", block: "center" });
+          here.svg.scrollIntoView({ behavior: "smooth", block: "center" });
         }
       }
     };
     frame = requestAnimationFrame(draw);
     return () => {
       cancelAnimationFrame(frame);
-      bar.remove();
-      line.remove();
+      clear();
+      column.remove();
     };
-  }, [host, state, abc, size]);
+  }, [tuneRef, state, abc, size]);
 }
 
 /** One engraved sheet. Re-renders whenever the ABC or the chosen size changes. */
 function Sheet({ abc, size, nameEveryLine = true, onTune, player }) {
   const host = useRef(null);
-  usePlayhead(host, player, abc, size);
+  const tuneRef = useRef(null);
+  usePlayhead(tuneRef, player, abc, size);
 
   useEffect(() => {
     const node = host.current;
@@ -258,6 +382,7 @@ function Sheet({ abc, size, nameEveryLine = true, onTune, player }) {
       [tune] = abcjs.renderAbc(node, abc, plain);
     }
 
+    tuneRef.current = tune;
     onTune?.(tune);
     return () => { node.innerHTML = ""; };
   }, [abc, size, nameEveryLine, onTune]);
@@ -287,7 +412,10 @@ function usePlayer(tune, abc, parts) {
   // the ending slows down. Position is read from the audio clock rather than
   // counted by a timer, so it cannot drift from what is actually sounding.
   const clockRef = useRef(null);
-  const [state, setState] = useState("idle"); // idle | loading | playing | error
+  const [state, setState] = useState("idle"); // idle | loading | playing | paused | error
+  // Where the music was when it was paused, in seconds of the piece — the
+  // place Resume picks up from — and the timing to turn it into bars.
+  const pausedRef = useRef(null);
   const [muted, setMuted] = useState(() => new Set());
   const [elapsed, setElapsed] = useState(0);
   const supported = typeof window !== "undefined"
@@ -318,6 +446,7 @@ function usePlayer(tune, abc, parts) {
     setMuted(new Set());
     setElapsed(0);
     clockRef.current = null;
+    pausedRef.current = null;
   }, [tune]);
 
   // While it plays, follow the audio clock — and notice when the piece ends.
@@ -330,6 +459,7 @@ function usePlayer(tune, abc, parts) {
       if (clock.duration && at >= clock.duration) {
         halt();
         clockRef.current = null;
+        pausedRef.current = null;
         setElapsed(0);
         setState("idle");
         return;
@@ -378,6 +508,7 @@ function usePlayer(tune, abc, parts) {
 
   async function start(silenced, seconds) {
     halt();
+    pausedRef.current = null;
     setState("loading");
     try {
       await build(silenced, seconds);
@@ -391,31 +522,63 @@ function usePlayer(tune, abc, parts) {
   /** Start (or jump) to a point in the piece, in seconds. */
   const playFrom = (seconds) => start(muted, seconds);
 
+  /** Seconds into the piece of what is being heard right now. */
+  function heardSeconds(clock) {
+    const latency = (clock.context.outputLatency || 0) || (clock.context.baseLatency || 0);
+    return Math.max(0, clock.context.currentTime - latency - clock.startedAt);
+  }
+
+  /** Stop the sound but keep the place, so Resume carries on from it. */
+  function pause() {
+    const clock = clockRef.current;
+    if (state !== "playing" || !clock) return;
+    const seconds = Math.min(heardSeconds(clock), clock.duration || Infinity);
+    halt();
+    pausedRef.current = { seconds, timing: clock.timing };
+    clockRef.current = null;
+    setElapsed(seconds);
+    setState("paused");
+  }
+
+  /** Stop and forget the place. */
+  function stop() {
+    halt();
+    clockRef.current = null;
+    pausedRef.current = null;
+    setElapsed(0);
+    setState("idle");
+  }
+
+  /** The play button: Play, then Pause, then Resume from where it paused. */
   async function toggle() {
     if (state === "playing") {
-      halt();
-      clockRef.current = null;
-      setElapsed(0);
-      setState("idle");
+      pause();
+      return;
+    }
+    if (state === "paused" && pausedRef.current) {
+      await start(muted, pausedRef.current.seconds);
       return;
     }
     await start(muted, 0);
   }
 
+  /** The whole piece again, from bar 1. */
+  const restart = () => start(muted, 0);
+
   /** Change who is sounding. Takes effect immediately if it is already playing. */
   async function setMix(next) {
     setMuted(next);
     const clock = clockRef.current;
-    if (state !== "playing" || !clock) return;
+    if (state !== "playing" || !clock) return;    // paused: Resume uses the new mix
     // Keep the place.
-    await start(next, Math.max(0, clock.context.currentTime - clock.startedAt));
+    await start(next, heardSeconds(clock));
   }
 
   // Bars from the audio clock, through the same timing the notes were placed
   // with, so the counter slows with the music at the end.
   const msPerMeasure = tune?.millisecondsPerMeasure?.() || 0;
-  const timing = clockRef.current?.timing;
-  const measure = state === "playing" && (timing || msPerMeasure)
+  const timing = clockRef.current?.timing || pausedRef.current?.timing;
+  const measure = (state === "playing" || state === "paused") && (timing || msPerMeasure)
     ? Math.floor(timing ? timing.toBars(elapsed) : (elapsed * 1000) / msPerMeasure) + 1
     : 0;
 
@@ -427,14 +590,18 @@ function usePlayer(tune, abc, parts) {
   /** Where the sound is now, in bars from the start (2.5 = halfway through bar 3),
    *  read straight from the audio clock; null when nothing is playing. */
   function position() {
+    const paused = pausedRef.current;
+    if (paused) return paused.timing.toBars(paused.seconds);
     const clock = clockRef.current;
     if (!clock) return null;
-    const seconds = clock.context.currentTime - clock.startedAt;
-    if (seconds < 0) return 0;
-    return clock.timing.toBars(Math.min(seconds, clock.duration));
+    // The audio clock runs ahead of the speakers by the output's latency —
+    // tens of milliseconds built in, a few hundred over Bluetooth — so what
+    // is heard now was scheduled that long ago.
+    return clock.timing.toBars(Math.min(heardSeconds(clock), clock.duration));
   }
 
-  return { state, supported, toggle, muted, setMix, measure, playFromMeasure, position };
+  return { state, supported, toggle, restart, stop, muted, setMix, measure, playFromMeasure,
+           position };
 }
 
 /*
@@ -460,7 +627,9 @@ function FormTimeline({ sections, measureCount, player }) {
       <p className="form-timeline__now" aria-live="polite">
         {current ? (
           <>
-            <span className="form-timeline__badge">Now playing</span>
+            <span className="form-timeline__badge">
+              {player.state === "paused" ? "Paused" : "Now playing"}
+            </span>
             <strong>{current.name}</strong>
             {current.description && <span> — {current.description}</span>}
             <span className="form-timeline__bar"> · bar {Math.min(measure, total)} of {total}</span>
@@ -499,18 +668,35 @@ function FormTimeline({ sections, measureCount, player }) {
 
 function PlayButton({ player, disabled }) {
   if (!player.supported) return null;
+  const { state } = player;
+  const going = state === "playing" || state === "paused";
   return (
-    <button
-      type="button"
-      className="btn btn-ghost btn-small"
-      onClick={player.toggle}
-      disabled={disabled || player.state === "loading"}
-    >
-      {player.state === "loading" ? "Loading the orchestra…"
-        : player.state === "playing" ? "■ Stop"
-        : player.state === "error" ? "Playback unavailable"
-        : "▶ Play"}
-    </button>
+    <>
+      <button
+        type="button"
+        className="btn btn-ghost btn-small"
+        onClick={player.toggle}
+        disabled={disabled || state === "loading"}
+        aria-label={state === "playing" ? "Pause" : state === "paused" ? "Resume" : "Play"}
+      >
+        {state === "loading" ? "Loading the orchestra…"
+          : state === "playing" ? "❚❚ Pause"
+          : state === "paused" ? "▶ Resume"
+          : state === "error" ? "Playback unavailable"
+          : "▶ Play"}
+      </button>
+      {going && (
+        <>
+          <button type="button" className="btn btn-ghost btn-small" onClick={player.restart}
+                  title="Play the whole piece again from bar 1">
+            ⟲ From the start
+          </button>
+          <button type="button" className="btn btn-ghost btn-small" onClick={player.stop}>
+            ■ Stop
+          </button>
+        </>
+      )}
+    </>
   );
 }
 
@@ -611,8 +797,8 @@ function Mixer({ parts, player }) {
       </ul>
 
       <p className="mixer__hint">
-        {player.state === "playing"
-          ? "Changing the mix while it plays picks up from the same place."
+        {player.state === "playing" || player.state === "paused"
+          ? "Changing the mix picks up from the same place."
           : "Set the mix, then press Play — or change it while it's playing."}
       </p>
     </section>

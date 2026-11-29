@@ -130,6 +130,9 @@ def report(request_id: str, stage: str, done: int, total: int) -> None:
         if entry["stage"] == stage and done < entry["done"]:
             return
         if entry["stage"] != stage:
+            # How long the step that just ended really took, for the estimate.
+            entry.setdefault("_stageTimes", {})[entry["stage"]] = \
+                time.time() - entry["stageStartedAt"]
             entry["stageStartedAt"] = time.time()
         entry.update(stage=stage, done=done, total=max(1, total))
 
@@ -160,6 +163,7 @@ def read(request_id: str) -> dict | None:
         entry = _entries.get(request_id)
         if entry is None:
             return None
+        stage_times = dict(entry.get("_stageTimes") or {})
         entry = {key: value for key, value in entry.items() if not key.startswith("_")}
 
     elapsed = (entry["finishedAt"] or time.time()) - entry["startedAt"]
@@ -181,7 +185,9 @@ def read(request_id: str) -> dict | None:
     # Re-estimate from what this run has actually done rather than from the
     # guess made before it started: if planning took twice as long as expected,
     # so will everything else, and the number on screen should say so.
-    if solid > 0.15 and elapsed > 20:
+    if entry.get("stageSeconds"):
+        remaining = _by_step(entry, stage_times, time.time())
+    elif solid > 0.15 and elapsed > 20:
         # Enough has finished to project from how fast this run is going.
         remaining = (elapsed / solid) - elapsed
     elif elapsed < entry["typicalSeconds"] * 0.8:
@@ -197,6 +203,35 @@ def read(request_id: str) -> dict | None:
     entry["remainingSeconds"] = int(remaining) if remaining and remaining > 15 else None
     entry["overrunning"] = overrunning
     return entry
+
+
+STEP_PACE = (0.5, 2.0)   # how far one run's pace may move the expected times
+
+
+def _by_step(entry: dict, stage_times: dict, now: float) -> float:
+    """Time left from each step's expected length, at this run's pace.
+
+    The steps are very different in length — a long plan, then one round of
+    calls at once — so projecting from a share of the work exaggerates, the
+    way the bar once climbed to 48 minutes for a piece that took 18. Instead:
+    what the current step has left, plus the steps after it, each scaled by
+    how this run's finished steps compared with their expected times.
+    """
+    expected = entry["stageSeconds"]
+    order = MODES[entry["mode"]]["order"]
+    stage = entry["stage"]
+    done = [s for s in order[:order.index(stage)] if s in stage_times] \
+        if stage in order else []
+    pace = 1.0
+    if done:
+        pace = sum(stage_times[s] for s in done) / max(1, sum(expected.get(s, 0) for s in done))
+        pace = min(STEP_PACE[1], max(STEP_PACE[0], pace))
+    in_step = now - entry.get("stageStartedAt", entry["startedAt"])
+    current = expected.get(stage, 0) * pace
+    # Never claim a step is done before it is: at least a sixth of it is left.
+    left = max(current - in_step, current / 6)
+    later = order[order.index(stage) + 1:] if stage in order else []
+    return left + sum(expected.get(s, 0) for s in later) * pace
 
 
 # The projection above rises while a long call runs (time passes, nothing new

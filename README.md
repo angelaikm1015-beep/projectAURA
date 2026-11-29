@@ -306,9 +306,17 @@ note, rehearsal tips, conductor's notes) all run together. A solo section's
 passage drafts the solo's support and joins, and the solo call's line replaces
 the draft when the score is engraved. A failed solo call therefore still leaves
 music there, and nothing waits for a solo. The plan carries only what decides
-the notes. Solos run at medium effort and are rewritten only when the melody
+the notes, and is the cheap part of the work now. It once took four fifths of a
+piece's time: 458 s of 564 for a 22-part piece at high effort, with a
+15,000-character brief. It now runs at medium effort with a brief of about
+6,000 characters: no textbook passages (those go to the passage writers, who
+write the notes), no per-part ranges or techniques, and no player roles, which
+come from the notes call alongside the score. Solos run at medium effort and are rewritten only when the melody
 checker finds two or more faults. Each finished piece logs, and stores, where
-its time went (`timings`: plan, score, engrave, total).
+its time went (`timings`: plan, score, engrave, total). The progress bar
+follows each step on its own expected clock (`stageSeconds` from
+`deep.estimate_seconds`, calibrated on those timings), scaled by how fast this
+run's finished steps went, so a slow plan no longer makes the forecast balloon.
 
 Deep mode takes about 5–15 minutes, depending on ensemble size and level. That
 is longer than a proxy or browser will hold a request open, so `POST
@@ -435,16 +443,31 @@ examples, which the corpus can't carry, are dropped from the text. Set
 
 ### Playback
 
-**Following along.** While a piece plays, the bar being heard is tinted on the
-sheet across the whole system, every instrument at once. A line moves through
-it in time with the sound, and the page scrolls to each new system as the
-music reaches it. The position is read from the audio clock on every animation
-frame (`position()` in `usePlayer`), so it stays in step and slows with the
-closing ritardando. The bar's extent comes from the `abcjs-mm<n>` class abcjs
-puts on every note and rest it draws (`usePlayhead` in
-[score-view.jsx](frontend/src/components/score-view.jsx)). The form timeline
-above the sheet shows the section and bar number, and clicking a section
-plays from there.
+**Following along.** While a piece plays, a shaded column spans every staff of
+the current system, around the notes (or rest) sounding now. It steps on to the
+next notes as they are played and moves down to the next system, scrolling it
+into view. The notes being heard also light up, in every staff,
+for exactly as long as they sound. Both come from the notes themselves, not bar
+numbers. Each engraved note and rest carries its drawn SVG (`abselem.elemset`),
+its real length (`abselem.duration`) and, once the audio sequence is built, its
+start (`currentTrackWholeNotes`); `timeline` turns these into note spans and
+onsets in bars. The column is placed from the laid-out noteheads (`abselem.heads`,
+or a rest's glyph) rather than the note's drawn group. That group also holds its
+dynamics, text and accents, and measuring it once put the column a note or two
+to the right of the sound. The position subtracts the audio output's reported
+latency, so the column matches what is heard, not what is scheduled. The position is read from the audio clock on every animation
+frame (`position()` in `usePlayer`) through the same timing the sound uses, so
+the column stays with what is heard and slows with the closing ritardando
+(`usePlayhead` in [score-view.jsx](frontend/src/components/score-view.jsx)). The
+form timeline above the sheet shows the section and bar number, and clicking a
+section plays from there.
+
+**Pause, resume, start again.** Play turns into Pause. Pausing remembers the
+point that was actually heard (the clock minus the output latency), keeps the
+column on it, and changes the timeline to "Paused · bar n". Resume picks up
+from exactly there, with any change made to the mix in the meantime. While
+playing or paused, **⟲ From the start** plays the whole piece again from bar 1,
+and **■ Stop** ends playback and forgets the place.
 
 [orchestra.js](frontend/src/lib/orchestra.js) plays every note from recordings
 of real instruments rather than a General MIDI soundfont. abcjs still reads the

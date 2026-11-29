@@ -804,7 +804,8 @@ def deep_answer(**kwargs):
     if name == "deep_plan":
         return FakeCompletion(deep_plan_now[0])
     if name == "notes":
-        return FakeCompletion({"programNote": "A test.", "rehearsalTips": "Count.",
+        return FakeCompletion({"partRoles": [{"partId": "P1", "role": "Leads the strings."}],
+                               "programNote": "A test.", "rehearsalTips": "Count.",
                                "conductor": None})
     if name == "solo":
         soloist = re.search(r"WRITE THE SOLO for .*? \[(P\d)\]", prompt)[1]
@@ -948,6 +949,31 @@ check("  a singing line passes", not melody.critique(sung, 1, "Woodwinds", ["C"]
                                                      Fraction(8), Fraction(2)),
       melody.critique(sung, 1, "Woodwinds", ["C"] * 8, Fraction(8), Fraction(2)))
 
+plan_prompt = next(p for n, p, _ in deep_prompts if n == "deep_plan")
+check("deep: the plan is lean — medium effort, no textbook passages, no per-part ranges",
+      deep.PLAN_EFFORT == "medium" and "FROM THE ORCHESTRATION TEXTBOOKS" not in plan_prompt
+      and "stay within" not in plan_prompt and "THE ENSEMBLE: [P1]" in plan_prompt
+      and "partRoles" not in deep.PLAN_SCHEMA["properties"])
+check("  the players' roles come from the notes call and reach their sheets",
+      next(w for w in deep_score["written"] if w["partId"] == "P1")["performanceNote"]
+      == "Leads the strings.")
+estimate = deep.estimate_seconds(22, "pro")
+check("deep: the estimate is per step, calibrated on a measured 22-part piece",
+      set(estimate["stageSeconds"]) == {"planning", "writing", "engraving"}
+      and estimate["typicalSeconds"] < 600, estimate)
+import progress as progress_module
+progress_module.start("step-test", 22, estimate, mode="deep")
+entry = progress_module._entries["step-test"]
+entry["startedAt"] -= 300
+entry["stageStartedAt"] -= 300          # planning, five minutes in
+slow = progress_module._by_step(entry, {}, time.time())
+progress_module.report("step-test", "writing", 0, 4)
+entry["_stageTimes"]["planning"] = 300  # the plan took 300 s, not its expected time
+pace = progress_module._by_step(entry, dict(entry["_stageTimes"]), time.time())
+check("progress: time left follows each step, at this run's pace, without ballooning",
+      slow > 0 and pace <= estimate["stageSeconds"]["writing"] * 2 + 10,
+      (slow, pace, estimate["stageSeconds"]))
+
 stored = deep_score["compact"]
 check("deep: the final notes are stored compact, every part, every bar",
       len(stored["parts"]) == 5 and all(len(p["upper"]) == 40 for p in stored["parts"])
@@ -1012,9 +1038,8 @@ if rag.CORPUS.exists():
           [c["id"] for c in found])
     check("  and the instrument carrying the tune gets Berlioz on how it sings",
           rag.voice_of("Violin")["section"] == "The Violin" and rag.voice_of("Trumpet") is None)
-    check("  the passages reach the plan and every passage call",
-          "FROM THE ORCHESTRATION TEXTBOOKS" in plan_prompt
-          and "FROM THE ORCHESTRATION TEXTBOOKS" in passage_prompt
+    check("  the passages reach every passage call, where the notes are written",
+          "FROM THE ORCHESTRATION TEXTBOOKS" in passage_prompt
           and "[musical example" not in passage_prompt)
 else:
     print("SKIP  rag tests: no corpus at", rag.CORPUS)

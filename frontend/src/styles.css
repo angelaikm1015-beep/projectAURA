@@ -2341,20 +2341,26 @@ body:has(.score-shell) {
 
 /* ---------- following the music on the sheet ---------- */
 
-.sheet svg rect.sheet-playhead__bar {
-  fill: var(--accent-soft);
-  stroke: rgba(85, 99, 47, 0.35);
+/* The playhead: a shaded column across every staff, around the notes playing. */
+.sheet svg rect.sheet-playhead__column {
+  fill: var(--accent);
+  fill-opacity: 0.18;
+  stroke: var(--accent);
+  stroke-opacity: 0.35;
   stroke-width: 1;
   pointer-events: none;
 }
 
-.sheet svg line.sheet-playhead__line {
+/* A note lights up while it sounds: its head, stem, flags and beams. */
+.sheet svg .is-playing path,
+.sheet svg path.is-playing {
+  fill: var(--accent);
   stroke: var(--accent);
-  stroke-width: 2.5;
-  stroke-linecap: round;
-  pointer-events: none;
+  transition: fill 0.06s linear;
 }
 
 @media print {
-  .sheet-playhead__bar, .sheet-playhead__line { display: none; }
+  .sheet-playhead__column { display: none; }
+  .sheet svg .is-playing path,
+  .sheet svg path.is-playing { fill: #14161f; stroke: none; }
 }
