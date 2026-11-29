@@ -1108,6 +1108,41 @@ check("POST /api/scores/<id>/add-part -> the piece with the new part, and what c
       r.status_code == 200 and r.json["changedPartIds"] == ["P6"]
       and r.json["summary"].startswith("Added Flute"), (r.status_code, r.json))
 
+check("add a part: a request typed into the change box is recognised, with its role",
+      addpart.asked_to_add("add a euphonium part with countermelodies") == "Euphonium"
+      and addpart.role_in("add a euphonium part with countermelodies") == "countermelody"
+      and addpart.asked_to_add("add more notes to the violin") is None)
+with mock.patch.object(firebase_auth, "verify_id_token", return_value={"uid": "uid-123"}), \
+     mock.patch.object(app_module.library, "get",
+                       return_value={"score": deep_score, "brief": deep_request, "mine": True}), \
+     mock.patch.object(app_module.library, "replace_score", return_value={}), \
+     mock.patch.object(composer, "client", return_value=add_client):
+    r = client.post("/api/scores/piece-1/revise", headers=AUTHED,
+                    json={"request": "Add a flute that doubles the melody"})
+check("POST /revise 'add a flute…' composes a new part instead of pretending to",
+      r.status_code == 200 and r.json["changedPartIds"] == ["P6"]
+      and any(p["label"] == "Flute" for p in r.json["score"]["parts"]), (r.status_code, r.json.get("message")))
+invented = json.loads(json.dumps({"parts": [{"partId": "P9", "abcKey": "C", "abc": "C8 |",
+                                             "abcLower": None, "performanceNote": ""}],
+                                  "summary": "Added a euphonium.", "tempoBpm": None,
+                                  "tempoText": None, "title": None}))
+with mock.patch.object(composer, "client") as fake_client:
+    fake_client.return_value.chat.completions.create.return_value = FakeCompletion(invented)
+    try:
+        composer.revise(deep_score, deep_request, "give it a euphonium")
+        honest = False
+    except composer.ComposerError as error:
+        honest = error.status == 400 and "Add an instrument" in str(error)
+check("revise: a part the model invents is refused honestly, not announced and dropped", honest)
+retitled = json.loads(json.dumps({"parts": [], "summary": "Renamed.", "tempoBpm": None,
+                                  "tempoText": None, "title": "New Name"}))
+with mock.patch.object(composer, "client") as fake_client:
+    fake_client.return_value.chat.completions.create.return_value = FakeCompletion(retitled)
+    renamed_piece = composer.revise(deep_score, deep_request, "call it New Name")
+check("  an edit that changes no notes keeps the stored notes, the harmony and the form",
+      renamed_piece["title"] == "New Name" and renamed_piece.get("compact")
+      and renamed_piece.get("harmony") == deep_score["harmony"] and renamed_piece.get("mode") == "deep")
+
 # The compact notation itself.
 CLARINET = {"partId": "P9", "label": "Clarinet", "instrument": "Clarinet", "pitched": True,
             "staves": 1, "transpose": -2, "clef": "treble", "fullRange": "E3-C6",

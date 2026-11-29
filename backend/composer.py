@@ -999,10 +999,20 @@ def revise(score: dict, request: dict, instruction: str) -> dict:
         raise ComposerError("The generator returned something we couldn't read. "
                             "Please try again.") from error
 
-    changed = {written["partId"]: written for written in (revision.get("parts") or [])
-               if written.get("partId")}
+    returned = {written["partId"]: written for written in (revision.get("parts") or [])
+                if written.get("partId")}
+    # Only parts the piece has can be rewritten here. A part the model invented
+    # (asked to "add a euphonium", say) used to be dropped while the summary
+    # announced it — so say so instead, and point to the feature that does it.
+    existing = {written["partId"] for written in current}
+    changed = {pid: w for pid, w in returned.items() if pid in existing}
+    invented = sorted(set(returned) - existing)
     touched_meta = {field: revision.get(field) for field in ("tempoBpm", "tempoText", "title")
                     if revision.get(field)}
+    if invented and not changed and not touched_meta:
+        raise ComposerError("That asks for a part the piece doesn't have, and this box can "
+                            "only rewrite the parts that are there. To add one, use "
+                            "\u201cAdd an instrument\u201d below.", status=400)
     if not changed and not touched_meta:
         raise ComposerError("Nothing was changed — try describing the change "
                             "differently, or naming the part you mean.", status=502)
@@ -1022,7 +1032,19 @@ def revise(score: dict, request: dict, instruction: str) -> dict:
 
     problems = validate_notation(revised, roster, request["level"])
 
+    summary = revision.get("summary") or "Updated."
+    if invented:
+        summary += (" (A new part can't be added this way — use \u201cAdd an instrument\u201d "
+                    "for that.)")
+    # Everything else the piece carries — its harmony, form, instruments, how it
+    # was made — stays. The stored compact notes stay too unless notes changed:
+    # they are what MusicXML and "Add an instrument" are built from.
+    kept = {key: value for key, value in score.items()
+            if key not in ("revisionSummary", "changedPartIds")}
+    if changed:
+        kept.pop("compact", None)
     return {
+        **kept,
         **{key: revised[key] for key in ("title", "tempoText", "tempoBpm", "beatUnit",
                                          "timeSignature", "concertKey", "measureCount",
                                          "programNote", "rehearsalTips")},
@@ -1048,7 +1070,7 @@ def revise(score: dict, request: dict, instruction: str) -> dict:
         "warnings": _describe(problems),
         "repaired": False,
         "model": model,
-        "revisionSummary": revision.get("summary") or "Updated.",
+        "revisionSummary": summary,
         "changedPartIds": sorted(changed),
     }
 

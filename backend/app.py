@@ -412,7 +412,15 @@ def register_routes(app: Flask) -> None:
             return jsonify({"message": "You can only edit your own pieces."}), 403
 
         try:
-            revised = composer.revise(saved["score"], _brief_now(saved), data.get("request"))
+            # "Add a euphonium" is a new part, not a rewrite: hand it to the
+            # feature that composes one against the score.
+            asked = str(data.get("request") or "")
+            instrument = addpart.asked_to_add(asked)
+            if instrument:
+                revised = addpart.add_part(saved["score"], saved["brief"], instrument,
+                                           addpart.role_in(asked), asked)
+            else:
+                revised = composer.revise(saved["score"], _brief_now(saved), asked)
         except composer.ComposerError as error:
             app.logger.warning("Revision failed: %s", error)
             return jsonify({"message": str(error)}), error.status

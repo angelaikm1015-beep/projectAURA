@@ -16,6 +16,7 @@ new line is written against, and what it is added to.
 
 import logging
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 
@@ -43,6 +44,34 @@ ROLES = {
             "an octave above or below them",
 }
 WISH_LIMIT = 300
+
+_ADDING = r"\b(?:add|adding|include|bring\s+in|introduce|put\s+in)\s+(?:a|an|another|one\s+more|some|the)?\s*"
+
+
+def asked_to_add(text: str):
+    """The instrument a free-text request asks to add ("add a euphonium part"), or None.
+
+    Only an instrument named right after the verb counts, so "add more notes to
+    the violin" stays an ordinary edit of the violin.
+    """
+    for name in sorted(options.INSTRUMENT_SPECS, key=len, reverse=True):
+        if re.search(_ADDING + re.escape(name) + r"s?\b", text or "", re.I):
+            return name
+    return None
+
+
+def role_in(text: str) -> str:
+    """The role a request describes, in the user's words; 'auto' if it names none."""
+    low = (text or "").lower()
+    if "counter" in low:
+        return "countermelody"
+    if re.search(r"\b(double|doubling|melody|tune)\b", low):
+        return "melody"
+    if re.search(r"\b(harmony|chords?|pads?|accompan\w*)\b", low):
+        return "harmony"
+    if re.search(r"\b(bass ?line|the bass|as (?:a|the) bass)\b", low):
+        return "bass"
+    return "auto"
 
 
 def _instruments(score: dict, brief: dict) -> list:
